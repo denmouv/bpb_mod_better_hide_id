@@ -1,0 +1,298 @@
+extends Node
+# 更好的隐藏id · BPB 1.1.10
+# 随主场景创建。只向当前对手调用原生显示方法，不写游戏选项或存档。
+const BUILTIN = "res://mods/better_hide_id/default.txt"
+const PERSONAL = "user://better_hide_id.txt"
+const LIMIT = 65536
+
+onready var game = get_node("/root/Game")
+onready var settings = get_node("/root/Settings")
+onready var util = get_node("/root/Util")
+var words = []
+var content = ""
+var warning = ""
+var masked = null
+var credits
+var shade
+var popup
+var message
+var editor
+var reveal
+var reset
+var save
+
+
+func _ready():
+    pause_mode = Node.PAUSE_MODE_PROCESS
+    _load_words()
+    game.connect("switching_to_combat", self, "_sync")
+    game.connect("menu_opened", self, "_install_button")
+    game.connect("menu_close", self, "_close")
+
+
+func _normalize(value):
+    var cleaned = ""
+    for i in value.length():
+        var code = value.ord_at(i)
+        if code >= 0xff01 and code <= 0xff5e:
+            code -= 0xfee0
+        if code <= 32 or code in [0xa0, 0x3000, 0xfeff, 0x200b, 0x200c, 0x200d, 0x2060]:
+            continue
+        if code in [45, 46, 95, 183, 0x3002]:
+            continue
+        cleaned += char(code)
+    return cleaned.to_lower()
+
+
+func _apply(text):
+    content = text
+    var unique = {}
+    for line in text.split("\n", false):
+        var word = _normalize(line)
+        if word != "":
+            unique[word] = true
+    words = unique.keys()
+
+
+func _read(path):
+    var f = File.new()
+    if f.open(path, File.READ) != OK:
+        return null
+    var text = null
+    if f.get_len() <= LIMIT:
+        var bytes = f.get_buffer(f.get_len())
+        var decoded = bytes.get_string_from_utf8()
+        if decoded.to_utf8().size() == bytes.size():
+            text = decoded
+    f.close()
+    return text
+
+
+func _load_words():
+    var source = BUILTIN
+    if File.new().file_exists(PERSONAL):
+        source = PERSONAL
+    var text = _read(source)
+    if text == null:
+        warning = "无法读取词库，暂时隐藏所有对手。请检查文件后重新保存。"
+        push_error("better_hide_id: cannot read " + source)
+        return
+    _apply(text)
+
+
+func _matches(player_name):
+    var normalized = _normalize(player_name)
+    for term in words:
+        if term in normalized:
+            return true
+    return false
+
+
+func _sync():
+    var opponent = game.OPPONENT
+    if not is_instance_valid(opponent):
+        masked = null
+        return
+    if settings.getValStr("hide_names"):
+        # 全局隐藏由游戏管理，取消后再按当前词库判断。
+        masked = null
+        return
+    if warning != "" or _matches(opponent.characterName):
+        opponent.hideCharacterName()
+        masked = opponent
+    elif is_instance_valid(masked) and masked == opponent:
+        # 只有取消了自己施加的隐藏时才恢复名字。
+        opponent.showCharacterName()
+        masked = null
+
+
+func _changed(_pressed):
+    # 原生 CheckButton 先完成设置写入与名称更新，同帧再判断。
+    call_deferred("_sync")
+
+
+func _close():
+    if is_instance_valid(popup):
+        popup.hide()
+    _sync()
+
+
+func _install_button():
+    var options = game.options
+    if not is_instance_valid(options) or not options.is_inside_tree():
+        return
+    var sheet = options.get_node("Sheet")
+    if sheet.has_node("BetterHideID"):
+        return
+    var toggle = sheet.get_node("hide_names")
+    toggle.connect("toggled", self, "_changed")
+    credits = sheet.get_node("CreditsButton")
+    var button = _button(sheet, "ID 词库", "_open")
+    button.name = "BetterHideID"
+    button.rect_position = Vector2(325, toggle.rect_position.y)
+    button.rect_size = Vector2(150, toggle.rect_size.y)
+
+
+func _font(control, source):
+    # 复用当前设置页的动态字体及描边，复制后只改本插件的中文字体数据。
+    var font = source.get_font("font").duplicate()
+    if font.font_data != util.chineseFont1:
+        font.font_data = util.chineseFont1
+    control.add_font_override("font", font)
+
+
+func _button(parent, caption, method):
+    var button = Button.new()
+    _font(button, credits)
+    button.flat = credits.flat
+    for state in ["normal", "hover", "pressed", "focus", "disabled"]:
+        button.add_stylebox_override(state, credits.get_stylebox("focus"))
+    for key in ["font_color", "font_color_hover", "font_color_pressed", "font_color_focus"]:
+        button.add_color_override(key, credits.get_color(key))
+    button.text = caption
+    button.mouse_default_cursor_shape = credits.mouse_default_cursor_shape
+    button.rect_min_size = Vector2(135, 48)
+    button.connect("pressed", self, method)
+    parent.add_child(button)
+    return button
+
+
+func _label(parent, text, source):
+    var label = Label.new()
+    _font(label, source)
+    label.add_color_override("font_color", credits.get_color("font_color"))
+    label.text = text
+    label.align = Label.ALIGN_CENTER
+    label.valign = Label.VALIGN_CENTER
+    parent.add_child(label)
+    return label
+
+
+func _paper(content_margin):
+    # 仅取游戏当前版本的九宫格和关闭图标，不接入原版限时提示的对象池或定时器。
+    var native = load("res://Interface/PopupMessage.tscn").instance()
+    var paper = native.get_node("Label/Sheet").duplicate(0)
+    popup.add_child(paper)
+    paper.show_behind_parent = false
+    paper.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    paper.set_anchors_and_margins_preset(Control.PRESET_WIDE)
+    # Godot 按兄弟节点的逆序命中鼠标。关闭按钮必须在全窗内容容器之后加入。
+    popup.add_child(content_margin)
+    var close = native.get_node("CloseButton").duplicate(0)
+    popup.add_child(close)
+    close.set_anchors_and_margins_preset(Control.PRESET_TOP_RIGHT, Control.PRESET_MODE_KEEP_SIZE)
+    close.rect_position += Vector2(-44, 44)
+    close.add_stylebox_override("focus", credits.get_stylebox("focus"))
+    close.connect("pressed", self, "_cancel")
+    native.free()
+
+
+func _create_editor():
+    var overlay = CanvasLayer.new()
+    overlay.layer = 99
+    add_child(overlay)
+    shade = ColorRect.new()
+    shade.color = game.options.get_node("ColorRect").color
+    shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    overlay.add_child(shade)
+    shade.set_anchors_and_margins_preset(Control.PRESET_WIDE)
+    popup = Popup.new()
+    popup.popup_exclusive = true
+    popup.connect("popup_hide", shade, "hide")
+    overlay.add_child(popup)
+    var sheet = game.options.get_node("Sheet")
+    var margin = MarginContainer.new()
+    _paper(margin)
+    margin.set_anchors_and_margins_preset(Control.PRESET_WIDE)
+    for side in ["left", "right", "top", "bottom"]:
+        margin.add_constant_override("margin_" + side, 68 if side in ["left", "right"] else 54)
+    var box = VBoxContainer.new()
+    margin.add_child(box)
+    box.add_constant_override("separation", 10)
+    _label(box, "对手 ID 词库", sheet.get_node("Header"))
+    var divider = TextureRect.new()
+    divider.texture = sheet.get_node("Divider1").texture
+    divider.expand = true
+    divider.rect_min_size = Vector2(318, 3)
+    divider.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+    box.add_child(divider)
+    message = _label(box, "", credits)
+    message.size_flags_vertical = Control.SIZE_EXPAND_FILL
+    message.autowrap = true
+    editor = TextEdit.new()
+    _font(editor, credits)
+    editor.theme = load("res://Interface/ScrollbarTheme.tres")
+    for state in ["normal", "focus", "read_only"]:
+        editor.add_stylebox_override(state, credits.get_stylebox("focus"))
+    editor.add_color_override("font_color", credits.get_color("font_color"))
+    editor.add_color_override("caret_color", credits.get_color("font_color_hover"))
+    editor.add_color_override("selection_color", Color(0.3, 0.16, 0.07, 0.45))
+    editor.rect_min_size = Vector2(0, 420)
+    box.add_child(editor)
+    var row = HBoxContainer.new()
+    row.alignment = BoxContainer.ALIGN_CENTER
+    row.add_constant_override("separation", 38)
+    box.add_child(row)
+    reveal = _button(row, "显示并编辑", "_reveal")
+    reset = _button(row, "填入默认词库", "_reset")
+    _button(row, "取消", "_cancel")
+    save = _button(row, "保存", "_save")
+
+
+func _open():
+    if not is_instance_valid(popup):
+        _create_editor()
+    editor.hide()
+    editor.text = ""
+    reveal.show()
+    reset.hide()
+    save.hide()
+    message.text = warning if warning else "已启用 %d 个关键词。\n编辑时会显示敏感词，请避开直播画面。" % words.size()
+    shade.show()
+    popup.popup_centered(Vector2(700, 360))
+
+
+func _reveal():
+    reveal.hide()
+    editor.show()
+    reset.show()
+    save.show()
+    editor.text = content
+    message.text = "每行一个词，保存后立即生效。清空后仅使用游戏的隐藏设置。"
+    popup.rect_size = Vector2(940, 760)
+    popup.rect_position = (get_viewport().get_visible_rect().size - popup.rect_size) / 2
+    editor.grab_focus()
+
+
+func _reset():
+    var text = _read(BUILTIN)
+    if text == null:
+        message.text = "无法读取内置词库，请检查安装。"
+        return
+    editor.text = text
+    message.text = "已填入默认词库。点击保存后生效。"
+
+
+func _cancel():
+    popup.hide()
+
+
+func _save():
+    var draft = editor.text
+    if draft.to_utf8().size() > LIMIT:
+        message.text = "超过 64 KiB，未保存。请删减后重试。"
+        return
+    var temp = PERSONAL + ".tmp"
+    var f = File.new()
+    if f.open(temp, File.WRITE) != OK:
+        message.text = "无法创建文件，未保存。请检查游戏数据目录。"
+        return
+    f.store_string(draft)
+    f.close()
+    if _read(temp) != draft or Directory.new().rename(temp, PERSONAL) != OK:
+        message.text = "写入失败，未应用。请检查可用空间和文件权限。"
+        return
+    _apply(draft)
+    warning = ""
+    _sync()
+    popup.hide()

@@ -1,0 +1,26 @@
+{
+  "schema": "bpb.modpack.v1",
+  "id": "better_hide_id",
+  "label": "更好的隐藏id",
+  "version": "1.0.1",
+  "base_game_version": "1.1.10",
+  "install_order": 100,
+  "conflict_policy": "merge",
+  "entrypoint": "res://mods/better_hide_id/main.gd",
+  "files": [
+    {
+      "res_path": "res://mods/better_hide_id/main.gd",
+      "src": "files/mods/better_hide_id/main.gd",
+      "kind": "add",
+      "bytes": 9882,
+      "sha256": "d9fc61c86fa401cd0e8c131153d3648c7a4d803327e360873d6195dae1eb939a"
+    },
+    {
+      "res_path": "res://mods/better_hide_id/default.txt",
+      "src": "files/mods/better_hide_id/default.txt",
+      "kind": "add",
+      "bytes": 3639,
+      "sha256": "2b60832fb3430bdd8af8499713c93c48c22e9e41f390c789ed5c9c4d23046677"
+    }
+  ]
+}
